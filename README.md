@@ -2,7 +2,7 @@
 
 Row-wise FP32 Softmax and LogSoftmax kernels written in Triton, checked against double-precision PyTorch results. The Softmax kernel is benchmarked against `torch.softmax` on an NVIDIA Tesla T4.
 
-On a 4096 × 4096 input, the two implementations have similar GPU kernel times under Nsight Compute (0.554 ms for PyTorch, 0.580 ms for the fastest Triton setting). The Triton kernel is memory-bound: its run time barely changes when the SM clock doubles. PyTorch's run time depends on the SM clock, and in one sustained run Triton took about 7% less time. Fusing a scale and bias step into the Softmax kernel gave a 2.1× to 3.0× speedup over eager PyTorch by removing intermediate memory traffic, and was about 1.2× faster than `torch.compile` under sustained load on this GPU. On a 32 × 4096 input, most of the Triton call time is spent outside the GPU kernel.
+On a 4096 × 4096 input, the two implementations have similar GPU kernel times under Nsight Compute (0.554 ms for PyTorch, 0.580 ms for the fastest Triton setting). The Triton kernel is memory-bound: its run time barely changes when the SM clock doubles. PyTorch's run time depends on the SM clock, and in one sustained run Triton took about 7% less time. Fusing a scale and bias step into the Softmax kernel gave a speedup of about 2× to 3× over eager PyTorch by removing intermediate memory traffic. Against `torch.compile`, it was 1.2× faster in one session and level in another. On a 32 × 4096 input, most of the Triton call time is spent outside the GPU kernel.
 
 ## Implementation
 
@@ -150,9 +150,29 @@ The fused kernel is about 3.0× faster than the three-step version and 2.1× fas
 | Triton, fused | 0.5658 | 0.5659 | 0.5658 | **0.566** | 1020–1035 MHz |
 
 - `torch.compile` was about 2.5× faster than the eager three-step version, which is consistent with it fusing the operations. The generated code was not inspected.
-- The hand-written kernel was about 1.2× faster than `torch.compile` under sustained load. The two ran at very different SM clocks, so this result may not hold on a GPU that sustains higher clocks. The cause of the lower clock was not determined; power and temperature were not recorded.
+- In this session the hand-written kernel was about 1.2× faster than `torch.compile`, but the two ran at very different SM clocks. The gap did not reproduce in the later session below.
 
-The code is in `fused_softmax.py`. The measurements came from equivalent Colab cells; the packaged script itself has not been run.
+### Reproduction with the packaged script
+
+The measurements above came from Colab cells. `fused_softmax.py` was then cloned from GitHub and run in a separate Colab T4 session, with all four versions measured in rotating order. All four passed the correctness check.
+
+| Implementation | Round 1 (ms) | Round 2 (ms) | Round 3 (ms) | Mean (ms) | SM clock |
+|---|---:|---:|---:|---:|---:|
+| PyTorch eager, 3 steps | 1.6690 | 1.6692 | 1.6680 | 1.669 | 1200–1245 MHz |
+| PyTorch eager, 2 steps | 1.1027 | 1.1028 | 1.1027 | 1.103 | 1080–1110 MHz |
+| `torch.compile` | 0.5536 | 0.5710 | 0.5738 | 0.566 | 630–675 MHz |
+| Triton, fused | 0.5734 | 0.5735 | 0.5735 | 0.574 | 1320 MHz |
+
+- **The fusion speedup reproduced:** about 2.9× over the three-step version and 1.9× over the two-step version.
+- **The advantage over `torch.compile` did not:** the two were within about 2%. In this session `torch.compile` ran at 630–675 MHz instead of 510–525 MHz, which is consistent with its run time being limited by the SM clock in the earlier session.
+- The cause of the lower clock under `torch.compile` was not determined; power and temperature were not recorded.
+
+To reproduce:
+
+```sh
+pip install nvidia-ml-py
+python fused_softmax.py
+```
 
 ## Limitations
 
